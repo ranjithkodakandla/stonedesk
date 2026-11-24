@@ -163,6 +163,37 @@ describe('partitionPartsByClassAndBuilding (auto-bucket never spans class/buildi
       expect(buildings.size).toBe(1);
     }
   });
+
+  it('partitions by Pod instead of Building when the project uses Pod as its shipment-grouping field', () => {
+    // Mirrors a real second project's packing list: "Building" there is a
+    // finer per-unit code (HH, II, TT, UU...) and several of them share one
+    // "Pod" value — the real crate boundary never spans two Pods even
+    // though it freely spans Buildings. There's no project-specific flag
+    // for this; it's detected from the data (Pod populated at all) rather
+    // than assumed from a field name.
+    const parts = [
+      islandTop('i1', 'HH', 1600, '3CM', 99, 11), { pod: '1', ...islandTop('i2', 'II', 1600, '3CM', 99, 11) },
+      islandTop('i3', 'JJ', 1600, '3CM', 99, 11), { pod: '2', ...islandTop('i4', 'RR', 1600, '3CM', 99, 11) },
+    ].map((p, i) => ({ ...p, pod: i < 2 ? '1' : '2' }));
+    const partitions = partitionPartsByClassAndBuilding(parts);
+    // One partition per (class, Pod) — both Pod-1 buildings (HH, II) share a
+    // partition, both Pod-2 buildings (JJ, RR) share the other.
+    expect(partitions.length).toBe(2);
+    for (const p of partitions) {
+      const pods = new Set(p.parts.map((x) => x.pod));
+      expect(pods.size).toBe(1);
+    }
+    expect(new Set(partitions.flatMap((p) => p.parts.map((x) => x.building))).size).toBe(4);
+  });
+
+  it('still partitions by Building when Pod is blank for every part (e.g. the original Concord Crossing data)', () => {
+    const parts = [
+      islandTop('i1', '10', 2500), { ...islandTop('i2', '14', 2500), pod: '' },
+    ];
+    const partitions = partitionPartsByClassAndBuilding(parts);
+    expect(partitions.length).toBe(2);
+    expect(new Set(partitions.map((p) => p.building))).toEqual(new Set(['10', '14']));
+  });
 });
 
 describe('islandBatchParts (regression: the 252.92" / 7-building crate bug)', () => {
