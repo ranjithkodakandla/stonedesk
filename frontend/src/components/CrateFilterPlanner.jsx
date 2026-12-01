@@ -161,6 +161,21 @@ function islandFamilyKey(part) {
   return `${part.drawing ?? ''}||${part.building ?? ''}||${part.floor ?? ''}||${part.flat ?? ''}`;
 }
 
+// A family only represents "one big slab + small companion piece(s)" when
+// there's an actual size outlier — confirmed against the real Concord
+// Crossing data: of 72 multi-piece island families, every single one had
+// one piece roughly 10x larger than the rest, with no ties. When every
+// member of a "family" is the same size instead, they're not a slab with
+// leftover accessory material — they're separate, independent islands that
+// merely share a family key (e.g. the same floor plan drawing reused across
+// several units with no per-unit building/floor/flat recorded, so they
+// collapse into one key purely for lack of a finer identifier). Demoting
+// same-size "siblings" like that would wrongly treat most of a project's
+// real islands as kitchen filler. Require the companion to be meaningfully
+// smaller — at most half the primary's footprint — a generous margin under
+// the ~10x ratio actually observed, before ever demoting it.
+const ISLAND_COMPANION_MAX_AREA_RATIO = 0.5;
+
 // Returns a new array: every part is passed through unchanged except
 // non-primary island companion pieces, which get a shallow clone carrying
 // `_crateBucketOverride: 1` (kitchen bucket). The clone keeps its real
@@ -184,22 +199,40 @@ export function withIslandFamilyOverrides(parts) {
       const area = (part.length || 0) * (part.width || 0);
       if (area > primaryArea) { primary = part; primaryArea = area; }
     }
+    if (primaryArea <= 0) continue;
     for (const part of family) {
-      if (part !== primary) demoted.add(part.id);
+      if (part === primary) continue;
+      const area = (part.length || 0) * (part.width || 0);
+      if (area <= primaryArea * ISLAND_COMPANION_MAX_AREA_RATIO) demoted.add(part.id);
     }
   }
   if (!demoted.size) return parts;
   return parts.map((part) => (demoted.has(part.id) ? { ...part, _crateBucketOverride: 1 } : part));
 }
 
-// Partition by (class, building) first, batch within each partition, so every
-// resulting crate is single-class and single-building like the manual plan.
-// Expects parts whose island-companion overrides were already decided
-// against the full pool (see withIslandFamilyOverrides) — annotating here
-// against whatever subset is passed in would be unsafe, since a filtered
-// subset can be missing a family's primary piece.
+// Which location field actually marks a shipment boundary varies by project:
+// some dispatch data has one crate-grouping field ("Building") with nothing
+// in "Pod"; other projects group crates by "Pod" instead, with "Building"
+// used underneath it as a finer per-unit label that several buildings share
+// one pod (a single crate can span building codes HH/II/TT/UU but never two
+// pods). There's no reliable per-project constant for which field is the
+// real boundary, so detect it from the data itself: if any part has a real
+// Pod value, Pod is the dedicated shipment-grouping field for this project
+// and wins; otherwise fall back to Building, as before.
+function shipGroupField(parts) {
+  return parts.some((p) => String(p.pod ?? '').trim()) ? 'pod' : 'building';
+}
+
+// Partition by (class, shipment group) first, batch within each partition,
+// so every resulting crate is single-class and never spans two shipment
+// groups, like the manual plan. Expects parts whose island-companion
+// overrides were already decided against the full pool (see
+// withIslandFamilyOverrides) — annotating here against whatever subset is
+// passed in would be unsafe, since a filtered subset can be missing a
+// family's primary piece.
 export function partitionPartsByClassAndBuilding(parts) {
   const annotated = withIslandFamilyOverrides(parts);
+  const groupField = shipGroupField(annotated);
   const byClass = new Map();
   for (const part of annotated) {
     const cls = bucketOrderForPart(part);
@@ -210,7 +243,7 @@ export function partitionPartsByClassAndBuilding(parts) {
   for (const [cls, clsParts] of byClass) {
     const byBuilding = new Map();
     for (const part of clsParts) {
-      const b = String(part.building ?? '').trim() || '(no building)';
+      const b = String(part[groupField] ?? '').trim() || '(no building)';
       if (!byBuilding.has(b)) byBuilding.set(b, []);
       byBuilding.get(b).push(part);
     }
