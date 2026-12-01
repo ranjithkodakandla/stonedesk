@@ -494,6 +494,28 @@ export function assignLayersAndRows(parts) {
   return byId;
 }
 
+// weightBatchParts only tracks weight — for kitchen/vanity/misc classes the
+// crate's actual width comes from row-packing (groupPiecesIntoRows), not a
+// simple thickness sum, so the weight batcher can't check it directly the
+// way islandBatchParts checks stack depth. A batch that fits the weight cap
+// can still compute to a row-packed width over the 26" structural max (real
+// case: a 96-piece Vanity batch came out 26.3" wide) — computeCrateDimensions
+// already catches this with a warning, but a warning doesn't stop the crate
+// from shipping oversized. Split any such batch in half, recursively, until
+// every piece lands in a batch whose actual computed width fits the cap —
+// mirrors what the fabricator does in practice (confirmed: Merrillville's
+// manual plan splits exactly where the merged width would have crossed 26").
+export function splitBatchToFitWidth(parts, dimConfig) {
+  if (parts.length <= 1) return [parts];
+  const { internal_width } = computeCrateDimensions(parts, dimConfig);
+  if (internal_width <= CRATE_INTERNAL_WIDTH_MAX_IN) return [parts];
+  const mid = Math.ceil(parts.length / 2);
+  return [
+    ...splitBatchToFitWidth(parts.slice(0, mid), dimConfig),
+    ...splitBatchToFitWidth(parts.slice(mid), dimConfig),
+  ];
+}
+
 const DIM_CLASS_SECTIONS = [
   { key: 'kv', label: 'Vanity / Kitchen' },
   { key: 'island', label: 'Islands' },
@@ -1025,7 +1047,7 @@ const CrateFilterPlanner = ({ projectId }) => {
     const batches = partitions.flatMap(({ crateClassOrder, parts }) => (
       crateClassOrder === 0
         ? islandBatchParts(parts, targetWeightKg, dimConfig.island.widthMargin * 2)
-        : weightBatchParts(parts, targetWeightKg)
+        : weightBatchParts(parts, targetWeightKg).flatMap((batch) => splitBatchToFitWidth(batch, dimConfig))
     ));
     setCrates((prev) => {
       let nextNo = prev.length ? Math.max(...prev.map((c) => c.crate_no)) + 1 : 1;
