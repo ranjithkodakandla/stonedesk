@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   computeCrateDimensions, DEFAULT_DIM_CONFIG, relaxFiltersUntilNonEmpty, EMPTY_FILTERS,
   partitionPartsByClassAndBuilding, islandBatchParts, withIslandFamilyOverrides,
-  assignLayersAndRows,
+  assignLayersAndRows, splitBatchToFitWidth,
 } from './CrateFilterPlanner';
 import { CRATE_INTERNAL_WIDTH_MAX_IN } from '../utils/rowPacking';
 
@@ -193,6 +193,41 @@ describe('partitionPartsByClassAndBuilding (auto-bucket never spans class/buildi
     const partitions = partitionPartsByClassAndBuilding(parts);
     expect(partitions.length).toBe(2);
     expect(new Set(partitions.map((p) => p.building))).toEqual(new Set(['10', '14']));
+  });
+});
+
+describe('splitBatchToFitWidth (regression: kitchen/vanity crates that compute over the 26" width cap)', () => {
+  // weightBatchParts only tracks weight, so a batch that fits the weight cap
+  // can still compute a row-packed width over the 26" structural max —
+  // confirmed against a real second project (Merrillville): a 96-piece
+  // Vanity batch computed to 26.3" wide and the manual plan splits it into
+  // two 48-piece crates instead of shipping it oversized.
+  const vanityTop = (id, length, width = 22.5, thickness = '2CM') => ({
+    id, part: 'Vanity - Top', category: 'vanity', length, width, thickness,
+  });
+
+  it('splits an over-width batch into pieces that each compute under the cap', () => {
+    const parts = Array.from({ length: 96 }, (_, i) => vanityTop(`v${i}`, 55 - (i % 20)));
+    const before = computeCrateDimensions(parts, DEFAULT_DIM_CONFIG);
+    expect(before.internal_width).toBeGreaterThan(CRATE_INTERNAL_WIDTH_MAX_IN);
+
+    const batches = splitBatchToFitWidth(parts, DEFAULT_DIM_CONFIG);
+    expect(batches.length).toBeGreaterThan(1);
+    expect(batches.flat()).toHaveLength(96);
+    for (const batch of batches) {
+      expect(computeCrateDimensions(batch, DEFAULT_DIM_CONFIG).internal_width).toBeLessThanOrEqual(CRATE_INTERNAL_WIDTH_MAX_IN);
+    }
+  });
+
+  it('leaves an already-compliant batch untouched (no unnecessary split)', () => {
+    const parts = Array.from({ length: 10 }, (_, i) => vanityTop(`v${i}`, 55));
+    const batches = splitBatchToFitWidth(parts, DEFAULT_DIM_CONFIG);
+    expect(batches).toHaveLength(1);
+    expect(batches[0]).toHaveLength(10);
+  });
+
+  it('returns an empty array for no parts', () => {
+    expect(splitBatchToFitWidth([], DEFAULT_DIM_CONFIG)).toEqual([[]]);
   });
 });
 
